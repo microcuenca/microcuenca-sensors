@@ -1,0 +1,10 @@
+# Credenciales
+main/secrets.h
+
+# El servidor es otro repositorio (microcuenca-server)
+servidor/
+
+# Compilación
+build/
+*.bin
+*.elf
