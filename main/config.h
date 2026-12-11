@@ -26,17 +26,23 @@
 #define SENSORES_INSTALADOS  0x07FF
 
 // ---------------------------- Tiempos --------------------------------
+// (INTERVALO_MUESTREO_S y CICLOS_POR_PING se pueden acortar al compilar para pruebas de banco)
+#ifndef INTERVALO_MUESTREO_S
 #define INTERVALO_MUESTREO_S   (15UL * 60UL)   // una muestra cada 15 min (96/día)
+#endif
 #define ZONA_HORARIA_H         (-6)            // Guatemala
 #define HORA_ENVIO_LOCAL       23              // subida diaria "al final del día"
 #define CICLOS_ENVIO_SIN_HORA  96              // si no hay hora: subir cada 96 ciclos
+#ifndef CICLOS_POR_PING
 #define CICLOS_POR_PING        24              // ping de monitoreo cada 6 h
+#endif
 #define ESTABILIZACION_MS      8000            // sensores encendidos antes de medir
 #define LECTURAS_POR_CANAL     11              // se toma la mediana
 
 // ------------------- Pila de mediciones (memoria RTC) ----------------
 #define PILA_RTC_MAX           12   // capacidad (12 x 32 B); no subir: límite de 512 B
 #define PILA_VOLCAR            8    // volcar a flash cada 8 registros (2 h)
+#define LOGS_RTC_MAX           6    // pila de logs de errores en RTC (6 x 12 B)
 
 // --------------------- Prioridad de los sensores ---------------------
 // La medición y su guardado van SIEMPRE primero; la red solo usa lo que sobra.
@@ -53,6 +59,8 @@
 #define LOTE_REGISTROS         128     // 128 x 32 B = 4 KB por POST (streaming)
 #define RUTA_LECTURAS          "/api/v1/lecturas.bin"
 #define RUTA_PING              "/api/v1/ping"
+#define RUTA_LOGS              "/api/v1/logs"
+#define LOGS_POR_POST          16      // eventos por POST de logs
 
 // ---------------------------- Pines ----------------------------------
 // D0  GPIO16 -> RST (despertar de deep sleep). NO usar para otra cosa.
@@ -115,3 +123,5 @@
 #define ARCHIVO_TEMP       "/cola.tmp"
 #define MAX_BYTES_COLA     (1536UL * 1024UL)  // ~49 000 registros ≈ 500 días
 #define COMPACTAR_DESDE    (64UL * 1024UL)    // compactar cuando lo confirmado pase de 64 KB
+#define ARCHIVO_LOGS       "/logs.bin"        // eventos de error pendientes de enviar
+#define MAX_BYTES_LOGS     (6UL * 1024UL)     // 512 eventos; si se llena se cuentan como perdidos

@@ -86,6 +86,36 @@ struct __attribute__((packed)) Registro {
 };
 static_assert(sizeof(Registro) == 32, "Registro debe medir 32 bytes");
 
+// ------------------------- Logs de errores (12 bytes) --------------------------
+// Solo se registran CAMBIOS de estado (un sensor empieza a fallar / se recupera),
+// no cada lectura fallida. Ver docs/PROTOCOLO.md.
+enum CodigoLog : uint8_t {
+  LOG_REINICIO = 1,       // dato = motivo (rst_info.reason), aux = exccause, extra = epc1
+  LOG_SENSOR_FALLA,       // dato = SensorId, aux = EstadoSensor, extra = señal cruda (float)
+  LOG_SENSOR_RECUPERADO,  // dato = SensorId, aux = lecturas fallidas que acumuló
+  LOG_WIFI_FALLO,         // aux = WiFi.status()
+  LOG_NTP_FALLO,
+  LOG_SUBIDA_FALLO,       // aux = código HTTP (int16), extra = registros pendientes
+  LOG_PING_FALLO,         // aux = código HTTP (int16)
+  LOG_FS_FALLO,           // dato = 0 montar, 1 escribir
+  LOG_PILA_DESBORDADA,
+  LOG_MEMORIA_LLENA,
+  LOG_BATERIA_BAJA,       // extra = voltaje (float): se suspende la red
+  LOG_LOGS_PERDIDOS,      // aux = eventos descartados por falta de espacio
+};
+
+struct __attribute__((packed)) EventoLog {
+  uint32_t ts;
+  uint8_t  codigo;
+  uint8_t  dato;
+  uint16_t aux;
+  uint32_t extra;
+};
+static_assert(sizeof(EventoLog) == 12, "EventoLog debe medir 12 bytes");
+
+#define BANDERA_BATERIA_BAJA  0x01   // ya se registró la batería baja (evita repetir)
+#define BANDERA_LOG_CRITICO   0x02   // hay un reinicio anormal sin reportar: contactar ya
+
 // -------------------- Estado persistente en memoria RTC ------------------------
 // Sobrevive al deep sleep y a reinicios por software (no a un corte de energía).
 // Contiene la PILA de mediciones: se acumulan aquí mientras la placa duerme y se
@@ -102,6 +132,10 @@ struct EstadoRTC {
   uint8_t  n_pila;             // registros en la pila RTC
   uint8_t  forzar_envio;       // 1: subir en el próximo despertar (servidor o envío parcial)
   uint8_t  fallos_sensor[12];  // lecturas fallidas consecutivas por SensorId
+  uint8_t  n_logs;             // eventos en la pila de logs RTC
+  uint8_t  banderas;           // BANDERA_*
+  uint16_t logs_perdidos;      // eventos descartados desde el último envío
+  EventoLog logs[LOGS_RTC_MAX];
   Registro pila[PILA_RTC_MAX];
   uint32_t crc;
 };
@@ -128,5 +162,5 @@ enum Tarea : uint8_t {
   T_DORMIR = 0,
   T_ENCENDER, T_MEDIR_TEMP, T_MEDIR_AIRE, T_MEDIR_CALIDAD, T_MEDIR_CAMPO,
   T_APAGAR, T_MEDIR_LLUVIA, T_APILAR,
-  T_VOLCAR, T_CONECTAR, T_SINCRONIZAR, T_PING, T_SUBIR, T_DESCONECTAR,
+  T_VOLCAR, T_CONECTAR, T_SINCRONIZAR, T_PING, T_SUBIR, T_LOGS, T_DESCONECTAR,
 };

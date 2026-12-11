@@ -17,13 +17,16 @@ void redApagarRadio() {
   delay(1);
 }
 
+static int estadoWifi = WL_IDLE_STATUS;
+int redEstadoWifi() { return estadoWifi; }
+
 bool redConectar(int32_t &rssi) {
   WiFi.forceSleepWake();
   delay(1);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED) {
+  while ((estadoWifi = WiFi.status()) != WL_CONNECTED) {
     if (millis() - t0 > WIFI_TIMEOUT_MS) return false;
     delay(100);
   }
@@ -71,21 +74,24 @@ static bool iniciar(const char *ruta) {
   return true;
 }
 
-int redPing(const char *json, size_t largo, bool &forzarEnvio) {
-  forzarEnvio = false;
-  if (!iniciar(RUTA_PING)) return -1;
+int redPostJson(const char *ruta, const char *json, size_t largo, String *respuesta) {
+  if (!iniciar(ruta)) return -1;
   http.addHeader(F("Content-Type"), F("application/json"));
   int codigo = http.POST((uint8_t *)json, largo);
-  if (codigo >= 200 && codigo < 300) {
-    String r = http.getString();     // respuesta corta: {"forzar_envio":true|false}
-    forzarEnvio = r.indexOf(F("\"forzar_envio\":true")) >= 0;
-  }
+  if (respuesta && codigo >= 200 && codigo < 300) *respuesta = http.getString();  // respuestas cortas
   http.end();
+  return codigo;
+}
+
+int redPing(const char *json, size_t largo, bool &forzarEnvio) {
+  String r;
+  int codigo = redPostJson(RUTA_PING, json, largo, &r);   // respuesta: {"forzar_envio":true|false}
+  forzarEnvio = codigo >= 200 && codigo < 300 && r.indexOf(F("\"forzar_envio\":true")) >= 0;
   Serial.printf("[ping] %u bytes -> HTTP %d%s\n", (unsigned)largo, codigo, forzarEnvio ? " (forzar envío)" : "");
   return codigo;
 }
 
-bool redSubirLote(File &datos, uint32_t n, uint32_t crc, uint32_t indice) {
+bool redSubirLote(File &datos, uint32_t n, uint32_t crc, uint32_t indice, int &codigo) {
   if (!iniciar(RUTA_LECTURAS)) return false;
   char crcHex[9];
   snprintf(crcHex, sizeof(crcHex), "%08x", crc);
@@ -95,7 +101,7 @@ bool redSubirLote(File &datos, uint32_t n, uint32_t crc, uint32_t indice) {
   http.addHeader(F("X-Indice"), String(indice));
   http.addHeader(F("X-CRC32"), crcHex);
 
-  int codigo = http.sendRequest("POST", &datos, n * sizeof(Registro));
+  codigo = http.sendRequest("POST", &datos, n * sizeof(Registro));
   uint32_t procesados = 0;
   if (codigo >= 200 && codigo < 300) {
     // Respuesta: {"procesados":N,"nuevos":..,"duplicados":..,"rechazados":..}

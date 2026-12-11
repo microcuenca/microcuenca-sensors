@@ -36,6 +36,12 @@ Por defecto compila en modo de **prueba**: sensores simulados y sin deep sleep. 
 
 El deep sleep requiere unir **D0 con RST**.
 
+Para pruebas de banco se pueden acortar los tiempos (muestra cada minuto, ping cada 3 ciclos):
+
+```powershell
+& $cli compile --fqbn esp8266:esp8266:nodemcuv2 main -u -p COM6 --build-property "compiler.cpp.extra_flags=-DINTERVALO_MUESTREO_S=60UL -DCICLOS_POR_PING=3"
+```
+
 ## Estructura
 
 ```
@@ -46,6 +52,7 @@ main/registro.*        registro binario de 32 B y CRC
 main/almacenamiento.*  cola en LittleFS con confirmación del servidor
 main/red.*             WiFi, NTP, ping y subida en streaming
 main/monitoreo.*       JSON del ping (auditoría por sensor)
+main/logs.*            logs de errores (cambios de estado, crashes) enviados al servidor
 main/reloj.*           DS3231 / hora estimada
 main/config.h          pines, tiempos, calibración, prioridades
 pruebas/blink/         prueba de comunicación con la placa

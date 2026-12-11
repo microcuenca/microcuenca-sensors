@@ -7,6 +7,7 @@
 //    -> (cada 2 h o antes de usar la red) volcar a flash
 //    -> (cada 6 h) ping de monitoreo con el estado de cada sensor
 //    -> (final del día / reintento / pedido del servidor) subir la cola
+//    -> logs de errores pendientes (después de los datos)
 //    -> dormir
 //
 //  Módulos: config.h (pines y calibración), tipos.h, registro (formato
@@ -21,8 +22,9 @@
 #include "red.h"
 #include "reloj.h"
 #include "tareas.h"
+#include "logs.h"
 
-static const uint32_t MAGIA_ESTADO = 0x4D435532;   // "MCU2" (cambia si cambia EstadoRTC)
+static const uint32_t MAGIA_ESTADO = 0x4D435533;   // "MCU3" (cambia si cambia EstadoRTC)
 static EstadoRTC estado;
 static Contexto ctx;
 
@@ -56,6 +58,7 @@ void setup() {
   ctx.horaValida = relojIniciar();
 
   tareasIniciar(ctx, estado);
+  logRegistrarReinicio();                           // crash, watchdog o corte de energía -> log
   tareasEjecutar();                                 // termina en deep sleep / reinicio
 }
 

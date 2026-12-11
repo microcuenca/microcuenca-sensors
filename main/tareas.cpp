@@ -6,6 +6,7 @@
 #include "red.h"
 #include "reloj.h"
 #include "monitoreo.h"
+#include "logs.h"
 
 static const uint8_t MAX_TAREAS = 20;
 static Tarea pila[MAX_TAREAS];
@@ -16,7 +17,7 @@ static EstadoRTC *est = nullptr;
 static const char *const NOMBRES_TAREA[] = {
   "dormir", "encender", "medir_temp", "medir_aire", "medir_calidad", "medir_campo",
   "apagar", "medir_lluvia", "apilar", "volcar", "conectar", "sincronizar", "ping",
-  "subir", "desconectar"};
+  "subir", "logs", "desconectar"};
 
 static void empujar(Tarea t) {
   if (tope < MAX_TAREAS) pila[tope++] = t;
@@ -55,7 +56,9 @@ static bool tocaPing() {
   return ctx->enFrio || est->ciclo % CICLOS_POR_PING == 0;
 }
 
-static void registrarFalloEnvio() {
+static void registrarFalloEnvio(int codigoHttp) {
+  // Se registra el primer fallo de una racha y luego cada 4, para no llenar los logs.
+  if (est->fallos_envio % 4 == 0) logEvento(LOG_SUBIDA_FALLO, 0, (uint16_t)(int16_t)codigoHttp, est->n_pila);
   est->fallos_envio++;
   uint32_t espera = REINTENTO_MIN_CICLOS << min<uint16_t>(est->fallos_envio - 1, 5);
   est->proximo_intento = est->ciclo + min<uint32_t>(espera, REINTENTO_MAX_CICLOS);
@@ -65,18 +68,29 @@ static void registrarFalloEnvio() {
 // Después de guardar la muestra decide qué más hacer en este despertar.
 static void planificarDespuesDeApilar() {
   bool subir = tocaSubir();
-  bool ping = tocaPing() || subir;
+  bool critico = est->banderas & BANDERA_LOG_CRITICO;      // hubo un crash: avisar ya
+  bool ping = tocaPing() || subir || critico;
   bool sinHora = ctx->m.ts == 0;
   bool red = (subir || ping || sinHora) && bateriaPermiteRed();
   bool bateriaBaja = !isnan(ctx->m.bateria) && ctx->m.bateria < BAT_VOLCAR_YA_V;
-  bool volcar = est->n_pila >= PILA_VOLCAR || red || bateriaBaja || subir;
+  bool volcar = est->n_pila >= PILA_VOLCAR || est->n_logs >= LOGS_RTC_MAX - 2 || red || bateriaBaja || subir;
 
-  if ((subir || ping) && !bateriaPermiteRed())
-    Serial.printf("[plan] batería %.2f V: sin red, prioridad a las mediciones\n", ctx->m.bateria);
+  if (!bateriaPermiteRed()) {
+    if (!(est->banderas & BANDERA_BATERIA_BAJA)) {
+      logEventoValor(LOG_BATERIA_BAJA, 0, 0, ctx->m.bateria);
+      est->banderas |= BANDERA_BATERIA_BAJA;
+    }
+    if (subir || ping)
+      Serial.printf("[plan] batería %.2f V: sin red, prioridad a las mediciones\n", ctx->m.bateria);
+  } else {
+    est->banderas &= ~BANDERA_BATERIA_BAJA;
+  }
 
   // Pila LIFO: se empuja en orden inverso al de ejecución.
+  // Orden en red: ping -> subir (datos, prioridad) -> logs de errores.
   if (red) {
     empujar(T_DESCONECTAR);
+    empujar(T_LOGS);
     if (subir) empujar(T_SUBIR);
     if (ping) empujar(T_PING);
   }
@@ -98,12 +112,15 @@ static void tApilar() {
     d.valor = m.ts;
   }
 
-  // Fallos consecutivos por sensor (auditoría)
+  // Fallos consecutivos por sensor (auditoría). Al log solo van los cambios de estado.
   for (uint8_t i = 0; i < N_SENSORES; i++) {
-    uint8_t s = ctx->diag[i].estado;
-    if (s == SE_SIN_RESPUESTA || s == SE_FUERA_RANGO) {
+    const Diag &d = ctx->diag[i];
+    if (d.estado == SE_SIN_RESPUESTA || d.estado == SE_FUERA_RANGO) {
+      if (est->fallos_sensor[i] == 0) logEventoValor(LOG_SENSOR_FALLA, i, d.estado, d.crudo);
       if (est->fallos_sensor[i] < 255) est->fallos_sensor[i]++;
     } else {
+      if (est->fallos_sensor[i] > 0 && (d.estado == SE_OK || d.estado == SE_SIMULADO))
+        logEvento(LOG_SENSOR_RECUPERADO, i, est->fallos_sensor[i]);
       est->fallos_sensor[i] = 0;
     }
   }
@@ -113,6 +130,7 @@ static void tApilar() {
     memmove(&est->pila[0], &est->pila[1], sizeof(Registro) * (PILA_RTC_MAX - 1));
     est->n_pila = PILA_RTC_MAX - 1;
     m.err |= ERR_PILA_DESBORDADA;
+    logEvento(LOG_PILA_DESBORDADA);
   }
   est->pila[est->n_pila++] = registroCodificar(m);
   est->ciclo++;
@@ -124,17 +142,26 @@ static void tApilar() {
 }
 
 static void tVolcar() {
-  if (est->n_pila == 0) return;
+  if (est->n_pila == 0 && est->n_logs == 0) return;
   if (!ctx->fsMontado) ctx->fsMontado = colaMontar();
-  if (!ctx->fsMontado) { Serial.println("[volcar] LittleFS no disponible: los datos siguen en RTC"); return; }
-  bool descarto;
-  if (colaVolcar(est->pila, est->n_pila, descarto)) {
-    Serial.printf("[volcar] %u registros a flash%s\n", est->n_pila, descarto ? " (cola llena: se descartaron los más antiguos)" : "");
-    est->n_pila = 0;
-    tareasGuardarEstado();
-  } else {
-    Serial.println("[volcar] error de escritura: se reintenta en el próximo ciclo");
+  if (!ctx->fsMontado) {
+    Serial.println("[volcar] LittleFS no disponible: los datos siguen en RTC");
+    logEvento(LOG_FS_FALLO, 0);
+    return;
   }
+  if (est->n_pila > 0) {
+    bool descarto;
+    if (colaVolcar(est->pila, est->n_pila, descarto)) {
+      Serial.printf("[volcar] %u registros a flash%s\n", est->n_pila, descarto ? " (cola llena: se descartaron los más antiguos)" : "");
+      if (descarto) logEvento(LOG_MEMORIA_LLENA);
+      est->n_pila = 0;
+    } else {
+      Serial.println("[volcar] error de escritura: se reintenta en el próximo ciclo");
+      logEvento(LOG_FS_FALLO, 1);
+    }
+  }
+  if (!logsVolcar()) Serial.println("[volcar] no se pudieron guardar los logs (siguen en RTC)");
+  tareasGuardarEstado();
 }
 
 static void tConectar() {
@@ -142,16 +169,18 @@ static void tConectar() {
   ctx->wifi = redConectar(ctx->rssi);
   if (!ctx->wifi) {
     Serial.println("[red] sin WiFi");
-    if (tocaSubir()) registrarFalloEnvio();
+    logEvento(LOG_WIFI_FALLO, 0, redEstadoWifi());
+    if (tocaSubir()) registrarFalloEnvio(-2);
   }
 }
 
 static void tSincronizar() {
   if (!ctx->wifi) return;
   uint32_t epoch;
-  if (!redSincronizarHora(epoch)) return;
+  if (!redSincronizarHora(epoch)) { logEvento(LOG_NTP_FALLO); return; }
   relojAjustar(epoch);
   ctx->horaValida = true;
+  logsCorregirHora(epoch);
   // Corrige la hora de los registros sin hora de la pila (uno por ciclo hacia atrás).
   uint32_t tsActual = epoch - (millis() - ctx->millisMedicion) / 1000;
   for (int8_t i = est->n_pila - 1, k = 0; i >= 0; i--, k++) {
@@ -176,7 +205,9 @@ static void tPing() {
   size_t n = construirPing(buf, sizeof(buf), *ctx, *est, pend + est->n_pila, usado, total);
   if (n == 0) return;
   bool forzar = false;
-  if (redPing(buf, n, forzar) > 0 && forzar && !est->forzar_envio) {
+  int codigo = redPing(buf, n, forzar);
+  if (codigo < 200 || codigo >= 300) logEvento(LOG_PING_FALLO, 0, (uint16_t)(int16_t)codigo);
+  if (forzar && !est->forzar_envio) {
     est->forzar_envio = 1;
     // Si el servidor lo pide y no estaba planificado, subir en este mismo despertar.
     bool yaPlanificado = false;
@@ -188,10 +219,11 @@ static void tPing() {
 static void tSubir() {
   if (!ctx->wifi) return;
   if (!ctx->fsMontado) ctx->fsMontado = colaMontar();
-  if (!ctx->fsMontado) { registrarFalloEnvio(); return; }
+  if (!ctx->fsMontado) { registrarFalloEnvio(-3); return; }
 
   uint32_t total = 0;
   bool error = false;
+  int codigo = 0;
   while (colaPendientes() > 0) {
     if (presupuestoRedAgotado()) {
       // No es un fallo: se termina en el próximo despertar sin quitar tiempo a los sensores.
@@ -203,7 +235,7 @@ static void tSubir() {
     File f;
     uint32_t n, crc, indice;
     if (!colaAbrirLote(f, LOTE_REGISTROS, n, crc, indice)) { error = true; break; }
-    bool ok = redSubirLote(f, n, crc, indice);
+    bool ok = redSubirLote(f, n, crc, indice, codigo);
     f.close();
     if (!ok) { error = true; break; }
     colaConfirmar(n);                   // solo se borra lo que el servidor confirmó
@@ -212,7 +244,7 @@ static void tSubir() {
   }
 
   if (error) {
-    registrarFalloEnvio();
+    registrarFalloEnvio(codigo);
     Serial.printf("[subida] falló; reintento en el ciclo %lu\n", (unsigned long)est->proximo_intento);
   } else {
     est->fallos_envio = 0;
@@ -221,6 +253,15 @@ static void tSubir() {
     if (ctx->m.ts) est->ultimo_dia_envio = diaLocal(ctx->m.ts);
     Serial.printf("[subida] %lu registros confirmados, cola vacía\n", (unsigned long)total);
   }
+  tareasGuardarEstado();
+}
+
+// Logs de errores: después de los datos de los sensores y solo con presupuesto de red.
+static void tLogs() {
+  if (!ctx->wifi || presupuestoRedAgotado()) return;
+  if (!ctx->fsMontado) ctx->fsMontado = colaMontar();
+  if (!ctx->fsMontado || !logsHayPendientes()) return;
+  if (!logsEnviar()) Serial.println("[logs] no se enviaron; se reintenta en la próxima sesión de red");
   tareasGuardarEstado();
 }
 
@@ -244,6 +285,7 @@ static void tDormir() {
 void tareasIniciar(Contexto &c, EstadoRTC &e) {
   ctx = &c;
   est = &e;
+  logIniciar(c, e);
   tope = 0;
   // Orden de ejecución: encender, medir, apagar, apilar. (LIFO: al revés)
   empujar(T_DORMIR);
@@ -275,6 +317,7 @@ void tareasEjecutar() {
       case T_SINCRONIZAR:   tSincronizar(); break;
       case T_PING:          tPing(); break;
       case T_SUBIR:         tSubir(); break;
+      case T_LOGS:          tLogs(); break;
       case T_DESCONECTAR:   if (ctx->wifi) { redDesconectar(); ctx->wifi = false; } break;
       case T_DORMIR:        tDormir(); return;
     }
