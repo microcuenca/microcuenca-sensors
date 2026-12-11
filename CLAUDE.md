@@ -31,6 +31,8 @@ Documentos de origen: `Propuesta_Sensores.pdf` y `Presupuesto 2026.pdf` (la prop
 - Cambios al registro binario, bits de error o rutas ⇒ actualizar `docs/PROTOCOLO.md`, `src/modelo.rs` del servidor y el firmware juntos; cambiar `MAGIA_ESTADO` en `main.ino` si cambia `EstadoRTC`.
 - Mantener `docs/PINOUT.md` sincronizado con `config.h`.
 - **Pedir confirmación antes de subir (flashear) a la placa.** `secrets.h` nunca se versiona.
+- **Hacer commit y push de cada cambio terminado** (compilado/probado), en el repo que corresponda, con mensajes en español. Revisar antes que no entren secretos.
+- Firmware actual en la placa (2026-12-11): modo simulado, tiempos normales (15 min, ping cada 6 h), sin deep sleep.
 - No inventar precios ni modelos: lo no cotizado se marca "por cotizar".
 
 ## Pendientes
